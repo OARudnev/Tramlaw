@@ -1,3 +1,4 @@
+import { escapeText } from './escapeText.js';
 import View from './View.js';
 
 class ModalBodyView extends View {
@@ -11,7 +12,7 @@ class ModalBodyView extends View {
 
   _generateMarkup() {
     return `
-    <p>${this._data.bodyParagraph}</p>
+    <p>${escapeText(this._data.bodyParagraph)}</p>
     `
   }
 

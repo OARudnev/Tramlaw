@@ -1,3 +1,4 @@
+import { escapeText } from './escapeText.js';
 import View from './View.js';
 import * as model from '../../model.js';
 
@@ -20,7 +21,7 @@ class OrdersView extends View {
       <td class="ordersRow">${new Intl.DateTimeFormat(navigator.language).format(orderDate)}</td>
       <td class="ordersRow">${this._data.serv_order}</td>
       <td class="ordersRow">${this._data.orderPrice}</td>
-      <td>${this._data.status}</td>
+      <td>${escapeText(this._data.status)}</td>
       <td><button type="button" class="btn btn-outline-primary${this._data.status==="Completed" || this._data.status==="Cancelled" ? " disabled" : ""}">Cancel</button></td>
     </tr>
     `;

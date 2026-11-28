@@ -38,6 +38,7 @@ document.getElementById('b1').addEventListener('click', async function (e) {
 
       // Send updated credentials to the server:
       const response = await model.queryDB(Object.fromEntries(updatedCredentials.entries()), '/updateCredentials');
+      if (response.result === 'error') return model.renderDBErrorMsg(response.msg, modalWindow);
       if (response.result === 'OK') {
         document.getElementById('b1').innerHTML = 'Edit';
 
@@ -80,10 +81,11 @@ document.getElementById('b2').addEventListener('click', async function (e) {
       });
         return modalWindow.show();
     }
+    if (response.result === 'error') return model.renderDBErrorMsg(response.msg, modalWindow);
     // In case of errors generates a modal window with error messages:
     modalView.render({
       modalHeader: 'Your changes have not been saved',
-      modalBody: JSON.parse(response).map((error)=> error.msg),
+      modalBody: response.map((error)=> error.msg),
       modalButtons: ['Close'],
     });
       modalWindow.show();

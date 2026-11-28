@@ -1,3 +1,4 @@
+import { escapeText } from './escapeText.js';
 import View from './View.js';
 import orderDetailsView from './orderDetailsView.js';
 import orderDescriptionView from './orderDescriptionView.js';
@@ -9,6 +10,12 @@ class orderView extends View {
 
   addHandlerRender(handler) {
     window.addEventListener('load', handler);
+  }
+
+  render(order) {
+    super.render(order);
+    const textarea = this._parentElement.querySelector('[name="orderDescription"]');
+    textarea.defaultValue = order.description || '';
   }
 
   _generateMarkup() {
@@ -31,7 +38,7 @@ class orderView extends View {
               <div class="accordion-body row g-3">
                 <div class="col">
                   <p><strong>Status:</strong></p>
-                  <p>${this._data.status}</p>
+                  <p>${escapeText(this._data.status)}</p>
                 </div>
                 <div class="col">
                   <p><strong>Created on:</strong></p>
@@ -58,19 +65,19 @@ class orderView extends View {
               <div class="accordion-body row g-3">
                 <div class="col">
                   <p><strong>Name:</strong></p>
-                  <p>${this._data.firstName} ${this._data.lastName}</p>
+                  <p>${escapeText(this._data.firstName)} ${escapeText(this._data.lastName)}</p>
                 </div>
                 <div class="col">
                   <p><strong>Phone:</strong></p>
-                  <p>${this._data.phone}</p>
+                  <p>${escapeText(this._data.phone)}</p>
                   </div>
                 <div class="col">
                   <p><strong>email:</strong></p>
-                  <p>${this._data.email}</p>
+                  <p>${escapeText(this._data.email)}</p>
                 </div>
                 <div class="col">
                   <p><strong>Address:</strong></p>
-                  <p>${this._data.address}</p>
+                  <p>${escapeText(this._data.address)}</p>
                 </div>
               </div>
             </div>
@@ -97,7 +104,7 @@ class orderView extends View {
                     ${this._data.servicesInOrders.map((service, i) => orderDetailsView.render(service, false, {id: i, orderStatus: this._data.status, servicesRemovable: sevicesRemovable})).join('')}
                   </tbody>
                 </table>
-                ${orderDescriptionView.render(this._data.description ? this._data.description : "Description was not provided" , false, {orderStatus: this._data.status, changeMode: false})}
+                ${orderDescriptionView.render({}, false, {orderStatus: this._data.status, changeMode: false})}
               </div>
             </div>       
           </div>
