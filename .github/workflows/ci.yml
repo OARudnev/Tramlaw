@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      # The server tests need bcrypt's native binding but do not build Sass assets.
+      - run: npm ci --ignore-scripts --legacy-peer-deps
+      - run: npm rebuild bcrypt
+      - name: Test on Node.js 24
+        run: npm test
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+      - name: Test on the declared application runtime
+        run: npm test

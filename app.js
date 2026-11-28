@@ -1,3 +1,9 @@
+require('dotenv').config();
+
+if (!process.env.SESSION_SECRET || !process.env.SESSION_SECRET.trim()) {
+  throw new Error('Set SESSION_SECRET before starting Tramlaw.');
+}
+
 var express = require('express');
 var path = require('path');
 var favicon = require('serve-favicon');
@@ -12,13 +18,13 @@ const passport = require('passport');
 const LocalStrategy = require('passport-local').Strategy;
 const MySQLStore = require('express-mysql-session')(session);
 const bcrypt = require('bcrypt');
+const db = require('./db');
 
 var index = require('./routes/index');
 var users = require('./routes/users');
 
 var app = express();
 
-require('dotenv').config();
 
 // view engine setup
 app.set('views', path.join(__dirname, 'views'));
@@ -45,12 +51,11 @@ var options = {
 var sessionStore = new MySQLStore(options);
 
 app.use(session({
-  secret: 'shdgfsdgfsdgf',
+  secret: process.env.SESSION_SECRET,
   resave: false,
   store: sessionStore,
   saveUninitialized: false,
-  cookie: { maxAge: 60 * 60 * 1000 },
-  //cookie: { maxAge: 0.5 * 60 * 1000, secure: true }, // for https
+  cookie: { maxAge: 60 * 60 * 1000, httpOnly: true, sameSite: 'lax' },
 }));
 
 app.use(passport.initialize());
@@ -65,35 +70,16 @@ app.use(function(req, res, next){
 app.use('/', index);
 app.use('/users', users);
 
-passport.use(new LocalStrategy(
-  function(username, password, done) {
-
-      const db = require('./db');
-
-      db.query('SELECT id, password FROM users WHERE username = ?', [username],
-      function(err, results, fields){
-        if (err) {done(err)};
-
-        if (results.length === 0){
-          done(null, false);
-        } else{
-        
-        const hash = results[0].password.toString();
-
-        bcrypt.compare(password, hash, function(err, response){
-          if (response === true) {
-            return done(null, {user_id: results[0].id});
-          } else {
-            return done(null, false);
-          }
-        });
-      }
-      });
+passport.use(new LocalStrategy(async (username, password, done) => {
+  if (typeof username !== 'string' || typeof password !== 'string') return done(null, false);
+  try {
+    const [user] = await db.query('SELECT id, password FROM users WHERE username=?', [username]);
+    if (!user || !await bcrypt.compare(password, user.password.toString())) return done(null, false);
+    return done(null, {user_id: user.id});
+  } catch (error) {
+    return done(error);
   }
-));
-
-
-
+}));
 
 // catch 404 and forward to error handler
 app.use(function(req, res, next) {
@@ -105,7 +91,7 @@ app.use(function(req, res, next) {
 // error handler
 app.use(function(err, req, res, next) {
   // set locals, only providing error in development
-  res.locals.message = err.message;
+  res.locals.message = !err.status && req.app.get('env') !== 'development' ? 'Unable to complete this request.' : err.message;
   res.locals.error = req.app.get('env') === 'development' ? err : {};
 
   // render the error page

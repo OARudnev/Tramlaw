@@ -27,8 +27,10 @@ const controlOrders = async function () {
       const result  = await model.queryDB({data: e.target.parentNode.parentNode.querySelector('.id').innerHTML}, '/cancelOrder');
       if (result.result === "error") {
         model.renderDBErrorMsg(result.msg, modalWindow);
-      } else
-      ordersListView.render(await model.queryDB(model.state.cartItems,'/getOrders'));
+      } else {
+        if (result.result === 'statusChanged') model.renderOrdStatusChanegedMsg(result.msg, modalWindow);
+        ordersListView.render(await model.queryDB(model.state.cartItems,'/getOrders'));
+      }
     } catch (error) {
       model.renderDBErrorMsg(error, modalWindow);
     }
@@ -68,7 +70,7 @@ const controlOrderDetails = async function (serviceID) {
     }
     // Render order details:
     const resultGetOrderDetails = await model.queryDB({orderID: orderID},'/getOrderDetails');
-    if (resultGetOrderDetails === "error") {
+    if (resultGetOrderDetails.result === "error") {
       model.renderDBErrorMsg(resultGetOrderDetails.msg, modalWindow);
     } else {
       orderView.render(resultGetOrderDetails);
@@ -91,33 +93,33 @@ const controlOrderDescription = async function (description) {
     return modalWindow.show();
   }
 
-  document.getElementsByClassName('form-control')[0].toggleAttribute('disabled');
+  const textarea = document.getElementById('orderDescription');
+  const button = document.querySelector('button.change');
+  if (textarea.disabled) {
+    textarea.disabled = false;
+    button.textContent = 'Save';
+    return;
+  }
 
-  let btnChangeText = document.getElementsByClassName('btn-outline-primary change')[0].innerHTML;
-  if (btnChangeText === 'Edit') document.getElementsByClassName('btn-outline-primary change')[0].innerHTML = 'Save';
-  if (btnChangeText === 'Save') {
-    try {
-      // If the order description was not changed:
-      if (document.getElementsByClassName('form-control')[0].innerHTML === description) return document.getElementsByClassName('btn-outline-primary change')[0].innerHTML = 'Edit';
-      
-      // setOrderDescription checks if the order status in the DB is 'NEW'. TRUE: it updates the DB and returns 'OK', FALSE: it returns current status of the order: 
-      const result = await model.queryDB({orderID: orderID, description: description}, '/setOrderDescription');
-
-      // If the order status was changed while making alterations to the order description:
-      if (result.result === "statusChanged") {
-        orderView.render(await model.queryDB({orderID: orderID},'/getOrderDetails'));
-        model.renderOrdStatusChanegedMsg(result.msg, modalWindow);
+  button.disabled = true;
+  try {
+    if (textarea.defaultValue !== description) {
+      const result = await model.queryDB({orderID, description}, '/setOrderDescription');
+      if (result.result === 'error') return model.renderDBErrorMsg(result.msg, modalWindow);
+      if (result.result === 'statusChanged') {
+        const details = await model.queryDB({orderID}, '/getOrderDetails');
+        if (details.result === 'error') return model.renderDBErrorMsg(details.msg, modalWindow);
+        orderView.render(details);
+        return model.renderOrdStatusChanegedMsg(result.msg, modalWindow);
       }
-      else if (result.result === "error") {
-        orderView.render(await model.queryDB({orderID: orderID},'/getOrderDetails'));
-        model.renderDBErrorMsg(result.msg);
-      } else {
-      document.getElementsByClassName('form-control')[0].innerHTML = description;
-      document.getElementsByClassName('btn-outline-primary change')[0].innerHTML = 'Edit';
-      }
-    } catch (error) {
-      model.renderDBErrorMsg(error, modalWindow);
     }
+    textarea.defaultValue = description;
+    textarea.disabled = true;
+    button.textContent = 'Edit';
+  } catch (error) {
+    model.renderDBErrorMsg(error, modalWindow);
+  } finally {
+    button.disabled = false;
   }
 }
 

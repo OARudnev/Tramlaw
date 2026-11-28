@@ -18,7 +18,7 @@ class orderDescriptionView extends View {
   _generateMarkup() {
     return `
     <label for="orderDescription">Short description of the problem:</label>
-    <textarea class="form-control" name ="orderDescription" rows="4" ${this._changeMode ? "" : " disabled"}>${this._data}</textarea>
+    <textarea class="form-control" id="orderDescription" name="orderDescription" rows="4" maxlength="300" placeholder="Description was not provided" ${this._changeMode ? "" : " disabled"}></textarea>
     <div class="col-12 mt-3">
     <button type="button" class="btn btn-outline-primary${this._orderStatus==="New" ? "" : " disabled"} change">${this._changeMode ? 'Save' : 'Edit'}</button>
     `

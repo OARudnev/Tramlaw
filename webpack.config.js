@@ -1,5 +1,4 @@
 const ExtractTextPlugin = require("extract-text-webpack-plugin");
-const DotenvPlugin = require('webpack-dotenv-plugin');
 const BrowserSyncPlugin = require('browser-sync-webpack-plugin');
 
 module.exports = {
@@ -33,10 +32,6 @@ module.exports = {
 	},
 	plugins: [
 		new ExtractTextPlugin("../css/style.css"),
-	    new DotenvPlugin({
-			sample: './.env.default',
-			path: './.env'
-	    }),
 	    new BrowserSyncPlugin({
 	        host: 'localhost',
 	        port: 3001,

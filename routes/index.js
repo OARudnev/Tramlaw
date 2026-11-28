@@ -1,117 +1,93 @@
-var express = require('express');
-var router = express.Router();
-var expressValidator = require('express-validator');
+const express = require('express');
 const passport = require('passport');
 const bcrypt = require('bcrypt');
-const { response } = require('express');
-const Cart = require('../models/cart.js');
-const { session } = require('passport');
+const Cart = require('../models/cart');
+const orders = require('../models/orders');
+const notifyCustomer = require('../models/order-notifications');
+const db = require('../db');
+
+const router = express.Router();
 const saltRounds = 10;
-const DBErrorMsg = {result: "error", msg:"There was an error processing your request. “Please refresh the page and try again."};
+const databaseError = 'There was an error processing your request. Please try again.';
 
-const nodemailer = require('nodemailer');
-      let transport = nodemailer.createTransport({
-        host: 'smtp.mailtrap.io',
-        port: 2525,
-        auth: {
-           user: '',
-           pass: ''
-        }
-    });
+function apiError(res, status, msg) {
+  return res.status(status).json({result: 'error', msg});
+}
 
-// HTML encoding of user input: 
-const encodeHTML = str => str.replace(/[\u00A0-\u9999<>\&]/gim, (i) => `&#${i.charCodeAt(0)};`);
+function requireLogin(req, res, next) {
+  if (req.isAuthenticated()) return next();
+  return res.redirect('/login');
+}
 
-/* GET home page. */
-router.get('/', async function(req, res) {
+function requireApiLogin(req, res, next) {
+  if (req.isAuthenticated()) return next();
+  return apiError(res, 401, 'Please sign in.');
+}
 
-  const selectItemInService = function (item) {
-    return new Promise ((resolve, reject )=>{
-      const db = require('../db.js');
-        db.query(`SELECT item FROM itemsInServices WHERE service_id=${item}`, function(error, results, fields){
-          if (error) throw error;
-          resolve(results.map((res)=>res.item));
-          });
-        });
-    };
-    
-    const selectAllItemsInService = async function (data) {
-      return Promise.all(
-      data.map(async function (item) {
-        return { ...item, serviceInServices: await selectItemInService(item.id)};
-      }));
-    
+function requireAdmin(req, res, next) {
+  if (orders.isAdmin(req.user)) return next();
+  return apiError(res, 403, 'Administrator access required.');
+}
+
+function textForm(req, res, next) {
+  for (const [name, value] of Object.entries(req.body)) {
+    if (typeof value !== 'string' && !(name === 'saveInfo' && typeof value === 'boolean')) {
+      return apiError(res, 400, 'Invalid form field.');
     }
-  
-  const getServices = async () => {
-    return new Promise ((resolve, reject )=>{
-      const db = require('../db.js');
-      db.query(`SELECT id, service_name, price, uom FROM services`, async function(error, results, fields){
-        if (error) throw error;
-        resolve(await selectAllItemsInService(results));
-      });
-    });
   }
-  let services = await getServices();
-  /////
-  res.render('home', { title: 'Tramlaw', script: 'home.js', services, homepage: true} );
+  next();
+}
+
+// Express 4 needs asynchronous failures forwarded explicitly.
+function page(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+function api(handler) {
+  return async (req, res) => {
+    try {
+      await handler(req, res);
+    } catch (error) {
+      console.error('Request failed', req.path, error.code || error.name);
+      apiError(res, 500, databaseError);
+    }
+  };
+}
+
+router.get('/', page(async (req, res) => {
+  const services = await db.query('SELECT id, service_name, price, uom FROM services');
+  const items = await db.query('SELECT service_id, item FROM itemsInServices');
+  const byService = new Map();
+  for (const row of items) {
+    if (!byService.has(row.service_id)) byService.set(row.service_id, []);
+    byService.get(row.service_id).push(row.item);
+  }
+  services.forEach(service => { service.serviceInServices = byService.get(service.id) || []; });
+  res.render('home', {title: 'Tramlaw', script: 'home.js', services, homepage: true});
+}));
+
+router.get('/orders', requireLogin, (req, res) => {
+  res.render('orders', {title: 'Orders', script: 'ordersController.js', active: {orders: true}});
 });
 
-router.get('/orders', authenticationMiddleware(), function(req, res){
-  res.render('orders', { title: 'Orders', script: 'ordersController.js', active: {orders: true }});
-});
-
-router.get('/cart', authenticationMiddleware(), function(req, res){
-
-  if (!req.session.cart) {
-    return res.render('cart', {title: 'Your shopping cart', script: 'cart.js', services: null});}
-  const cart = new Cart(req.session.cart);
-  res.render('cart', {title: 'Your shopping cart', script: 'cart.js', services: cart.generateArray(), totalPrice: cart.totalPrice, active: {cart: true }});
-});
-
-router.get('/login', function(req, res){
-  res.render('login', { title: 'Log in to myTramlaw', notLoggedIn: true });
-});
-
-router.post('/login', passport.authenticate('local', {
-  successRedirect: '/orders',
-  failureRedirect: '/login'}));
-
-  router.get('/logout', function(req, res){
-    req.logout();
-    req.session.destroy();
-    res.redirect('/');
+function renderCart(res, cart, errors) {
+  res.render('cart', {
+    title: errors ? 'An error occurred while placing your order' : 'Your shopping cart',
+    script: 'cart.js', services: cart.generateArray(), totalPrice: cart.totalPrice,
+    active: {cart: true}, errors
   });
+}
 
-
-  const registerUser = function (username, email, password) {
-    return new Promise ((resolve, reject)=>{
-      const db = require('../db.js');
-
-      bcrypt.hash(password, saltRounds, function(err, hash) {
-        db.query('INSERT INTO users (username, email, password) VALUES (?,?,?)', [username, email, hash], function(error, results, fields){
-          if (error) {
-            if (error.code === 'ER_DUP_ENTRY') {
-              if (error.sqlMessage.includes('username')) return resolve([{msg: "An account with this username already exists."}]);
-              if (error.sqlMessage.includes('email')) return resolve([{msg: "An account with this email already exists."}]);
-            }
-              else throw error;
-          }
-          resolve({result: "OK"});
-        });
-      });
-    });
-  }
-
-
-router.get('/register', function(req, res, next) {
-  res.render('register', { title: 'Registration', notLoggedIn: true });
+router.get('/cart', requireLogin, (req, res) => renderCart(res, new Cart(req.session.cart)));
+router.get('/login', (req, res) => res.render('login', {title: 'Log in to myTramlaw', notLoggedIn: true}));
+router.post('/login', passport.authenticate('local', {successRedirect: '/orders', failureRedirect: '/login'}));
+router.get('/logout', (req, res, next) => {
+  req.logout();
+  req.session.destroy(err => err ? next(err) : res.redirect('/'));
 });
 
-// What happens after pressing 'Submit' button on the registration page:
-router.post('/register', async function(req, res, next) {
-  // Add a user to a database:
-
+router.get('/register', (req, res) => res.render('register', {title: 'Registration', notLoggedIn: true}));
+router.post('/register', textForm, page(async (req, res, next) => {
   req.checkBody('username', 'Username field cannot be empty.').notEmpty();
   req.checkBody('username', 'Username must be between 1-15 characters long.').len(1, 15);
   req.checkBody('email', 'The email you entered is invalid, please try again.').isEmail();
@@ -119,60 +95,27 @@ router.post('/register', async function(req, res, next) {
   req.checkBody('password', 'Password must be between 8-100 characters long.').len(8, 100);
   req.checkBody("password", "Password must include one lowercase character, one uppercase character, a number, and a special character.").matches(/^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])(?!.* )(?=.*[^a-zA-Z0-9]).{0,}$/, "i");
   req.checkBody('passwordMatch', 'Passwords do not match, please try again.').equals(req.body.password);
-  
+
   const errors = req.validationErrors();
+  if (errors) return res.render('register', {title: 'Registration Error', errors});
 
-  if (errors) {
+  const {username, email, password} = req.body;
+  const hash = await bcrypt.hash(password, saltRounds);
+  let result;
+  try {
+    result = await db.query('INSERT INTO users (username, email, password) VALUES (?, ?, ?)', [username, email, hash]);
+  } catch (error) {
+    if (error.code !== 'ER_DUP_ENTRY') throw error;
+    const msg = 'An account with this username or email already exists.';
+    return res.render('register', {title: 'Registration Error', errors: [{msg}]});
+  }
+  req.login({user_id: result.insertId}, err => err ? next(err) : res.redirect('/'));
+}));
 
-    res.render('register', {
-      title: 'Registration Error',
-      errors: errors
-    });
-  } else {
-      const username = encodeHTML(req.body.username);
-      const email = encodeHTML(req.body.email);
-      const password = req.body.password;
-      const db = require('../db.js');
+passport.serializeUser((user, done) => done(null, user));
+passport.deserializeUser((user, done) => done(null, user));
 
-      const result = await registerUser(username, email, password);
-
-      if (result.result !== 'OK') 
-      return res.render('register', {
-        title: 'Registration Error',
-        errors: result
-      });
-
-      db.query('SELECT LAST_INSERT_ID() as user_id', function(error, results, fields){
-        if (error) throw error;
-
-        user_id = results[0];
-        
-        req.login(user_id, function(err){
-          res.redirect('/');
-          //res.render('/', { title: 'Registration complete' });
-        });
-      });
-    } 
-});
-
-passport.serializeUser(function(user_id, done) {
-  done(null, user_id);
-});
-
-passport.deserializeUser(function(user_id, done) {
-    done(null, user_id);
-});
-
-function authenticationMiddleware() {  
-	return (req, res, next) => {
-	    if (req.isAuthenticated()) return next();
-	    res.redirect('/login')
-	}
-}
-
-// What happens after pressing 'Submit' button on the cart page:
-router.post('/cart', async function(req, res, next) {
-
+router.post('/cart', requireLogin, textForm, page(async (req, res) => {
   req.checkBody('firstName', 'Given name field cannot be empty.').notEmpty();
   req.checkBody('firstName', 'Given name field must be between 1-15 characters long.').len(0, 15);
   req.checkBody('lastName', 'Family name field must be between 1-15 characters long.').len(0, 15);
@@ -180,565 +123,163 @@ router.post('/cart', async function(req, res, next) {
   req.checkBody('address', 'Address field cannot be empty.').notEmpty();
   req.checkBody('address', 'Address field must be between 0-60 characters long.').len(0, 60);
   req.checkBody('orderDescription', 'Short description of the problem field must be between 0-300 characters long.').len(0, 300);
-  
+
+  const cart = new Cart(req.session.cart);
   const errors = req.validationErrors();
-  
-  if (errors) {
-    res.render('cart', {
-      title: 'An error occurred while placing your order',
-      errors: errors
-    });
-  } else {
-
-      const setCredentials = function (userID, firstName, lastName, address, phone) {
-        return new Promise ((resolve, reject )=>{
-          const db = require('../db.js');
-          db.query(`UPDATE users SET firstName=?, lastName=?, address=?, phone=? WHERE id=${userID}`, [firstName, lastName, address, phone], function(error, results, fields){
-            if (error) reject(error);
-            else resolve(results[0]);
-          });
-        }); 
-      }
-
-      const addInfoToOrder = function (userID, orderDescription, firstName, lastName, address, phone) {
-        return new Promise ((resolve, reject )=>{
-        const db = require('../db.js');
-        db.query(`INSERT INTO orders (user_id, description, timePlaced, status, firstName, lastName, address, phone) VALUES (?, ?, CURRENT_TIMESTAMP(), "New", ?, ?, ?, ?)`, [userID, orderDescription, firstName, lastName, address, phone], function(error, results, fields){
-          if (error) reject(error);
-          else resolve(results[0]);
-          });
-        }); 
-      }
-
-      const getOrderID = function () {
-        return new Promise ((resolve, reject)=>{
-        const db = require('../db.js');
-        db.query('SELECT LAST_INSERT_ID() as order_id', async function(error, results, fields){
-          if (error) reject(error);
-          else resolve(results[0].order_id);
-          });
-        }); 
-      }
-
-      const mapDB = async function (data, handler) {
-        return Promise.all(
-        data.map(async function (service) {
-          return await handler(service);
-        }));
-      }
-
-      const addServicesToOrder = function (item) {
-        return new Promise ((resolve, reject )=>{
-          const db = require('../db.js');
-          db.query(`INSERT INTO servicesInOrders (order_id, service_id, qty) VALUES (?, ?, ?)`, [order_id, item.item.id, item.qty ], function(error, results, fields){
-            if (error) reject(error);
-            else resolve(results[0]);
-          });
-        }); 
-      }
-
-      const makeOrder = async (saveInfo) => {
-        try {
-          const firstName = encodeHTML(req.body.firstName);
-          const lastName = encodeHTML(req.body.lastName);
-          const address = encodeHTML(req.body.address);
-          const phone = encodeHTML(req.body.phone);
-          const orderDescription = req.body.orderDescription.replace(/textarea/ig,'text area');
-          const userID = req.user.user_id;
-          const cart = new Cart(req.session.cart);
-          const db = require('../db.js');
-          
-          // Update customer's credentials if 'use for future orders' is ticked:
-          if (saveInfo) await setCredentials(userID, firstName, lastName, address, phone);
-          
-          // Add user credentials and order description to new order:
-          await addInfoToOrder(userID, orderDescription, firstName, lastName, address, phone);
-        
-          order_id = await getOrderID();
-      
-          // Add services to new order:
-          await mapDB(cart.generateArray(), addServicesToOrder);
-
-          const customerInfo = await getCustomerInfo(order_id);
-
-          // Send notification to customer:
-          const message = {
-            from: 'sender@company.com', // Sender address
-            to: customerInfo.email,         // List of recipients
-            bcc: 'sender@company.com',
-            subject: `Order ${order_id} has been placed`, // Subject line
-      
-            html: `
-            <p>Dear ${customerInfo.firstName !== 'NULL' ? ` ${customerInfo.firstName},` : `customer,`}</p>
-            <p>We received your order consisting of the following items:</p>
-            <table>
-                <thead>
-                  <tr>
-                    <th scope="col">#</th>
-                    <th scope="col">Service</th>
-                    <th scope="col">Quantity</th>
-                    <th scope="col">Price</th>>
-                  </tr>
-                </thead>
-                <tbody>
-                ${cart.generateArray().map((service, i) => {              
-                  return `
-                  <tr>
-                    <td scope="row">${i + 1}</td>
-                    <td>${service.item.service_name}</td>
-                    <td>${service.qty}</td>
-                    <td>$${service.price}</td>
-                  </tr>`
-                  }).join('')}
-                </tbody>
-            </table>
-            <h4>The total price of your order is $${cart.totalPrice}.</h4>
-            <p>Thank you for your order! Our specialists will follow up with you shortly.</p>
-            <p>With best regards,</p>
-            <p>Tramlaw team</p>
-            `
-          };
-          transport.sendMail(message, function(err, info) {
-            if (err) throw err;
-          });
-          return req.session.cart = {};
-        } catch (err) {
-            throw err;
-          }
-
-      }
-      try {
-      await makeOrder(req.body.saveInfo);
-      res.redirect('/orders');
-      } catch (err) {
-          res.render('cart', {
-            title: 'An error occurred while placing your order',
-            errors: [{msg: DBErrorMsg.msg}]
-          });
-        }
-  } 
-});
-
-
-router.use(express.static('public'));
-router.use(express.json({ limit: '1mb' }))
-
-const callToDB = function (service) {
-return new Promise ((resolve, reject )=>{
-  const db = require('../db.js');
-    db.query(`SELECT service_name, price from services WHERE id=${service}`, function(error, results, fields){
-      if (error) reject(error);
-      else resolve(results[0]);
-      });
-    });
-};
-
-const callToDB2 = async function (data) {
-  return Promise.all(
-  data.map(async function (service) {
-    return await callToDB(service);
-  }));
-
-}
-
-router.post('/api', async (request, response) => {
-  response.json(await callToDB2(request.body));
-});
-
-
-const getOrders = function (user_id) {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`
-      SELECT orders.id, orders.timePlaced, orders.status, sum( qty ) serv_order, sum(price*qty ) orderPrice
-        FROM orders, servicesInOrders, 	services serv
-        WHERE orders.id = servicesInOrders.order_id
-        and serv.id=  servicesInOrders.service_id
-        and user_id = ?
-        group by orders.id, orders.timePlaced, orders.status
-        order by orders.id;`, [user_id], function(error, results, fields){
-        if (error) reject(error);
-        else resolve(results);
-        });
-      });
-  };
-
-router.post('/getOrders', async (req, res) => {
-  try{
-  res.json(await getOrders(req.user.user_id));
+  if (errors) return renderCart(res.status(400), cart, errors);
+  if (!cart.generateArray().length) {
+    return renderCart(res.status(400), cart, [{msg: 'Your shopping cart is empty.'}]);
+  }
+  let orderID;
+  try {
+    orderID = await orders.placeOrder(req.user.user_id, req.body, cart);
   } catch (error) {
-    res.json(DBErrorMsg);
+    console.error('Checkout failed', error.code || error.name);
+    return renderCart(res.status(500), cart, [{msg: databaseError}]);
   }
-});
+  req.session.cart = {};
+  const lines = cart.generateArray().map(({item, qty, price}) => `${item.service_name} x ${qty}: $${price}`);
+  notifyCustomer(orderID, `Order ${orderID} has been placed`,
+    `We received your order:\n${lines.join('\n')}\nTotal: $${cart.totalPrice}. Our specialists will follow up shortly.`);
+  res.redirect('/orders');
+}));
 
-const cancelOrder = function (orderID) {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`UPDATE orders SET status='Cancelled' WHERE id=?;`,[orderID] ,function(error, results, fields){
-        if (error) reject(error);
-        else resolve("OK");
-        });
-      });
-  };
-  
-router.post('/cancelOrder', async (request, response) => {
-  try {
-  const orderID = request.body.data; 
-  response.json(await cancelOrder(orderID));
-  const customerInfo = await getCustomerInfo(orderID);
-  const message = {
-    from: 'sender@company.com', // Sender address
-    to: customerInfo.email,         // List of recipients
-    bcc: 'sender@company.com',
-    subject: `Order ${orderID} has been cancelled`, // Subject line
+router.post('/api', api(async (req, res) => {
+  const ids = req.body;
+  if (!Array.isArray(ids) || !ids.every(orders.positiveId)) return apiError(res, 400, 'Invalid service IDs.');
+  if (!ids.length) return res.json([]);
+  const rows = await db.query('SELECT id, service_name, price FROM services WHERE id IN (?)', [ids.map(Number)]);
+  const byID = new Map(rows.map(({id, service_name, price}) => [Number(id), {service_name, price}]));
+  res.json(ids.map(id => byID.get(Number(id)) || null));
+}));
 
-    html: `
-    <p>Dear ${customerInfo.firstName},</p>
-    <p>Your order ${orderID} has been cancelled.</p>
-    <p>With best regards,</p>
-    <p>Tramlaw team</p>
-    `
-  };
-  transport.sendMail(message, function(err, info) {
-    if (err) {
-      throw err;
-    }
-  });
-  } catch (err) {
-    response.json(DBErrorMsg);
-    }
-});
+router.get('/addToCart/:id', requireLogin, page(async (req, res) => {
+  const id = req.params.id;
+  if (!orders.positiveId(id)) return apiError(res, 400, 'Invalid service ID.');
+  const [service] = await db.query('SELECT id, service_name, price FROM services WHERE id=?', [Number(id)]);
+  if (!service) return apiError(res, 404, 'Service not found.');
+  const cart = new Cart(req.session.cart);
+  cart.add(service, id);
+  req.session.cart = cart;
+  res.redirect('/');
+}));
 
-router.get('/addToCart/:id', authenticationMiddleware(), function(req, res){
-  const productId = req.params.id;
-  const cart = new Cart(req.session.cart ? req.session.cart : {});
-
-  const db = require('../db.js');
-  db.query(`select * from services where id=${productId};`,function(error, results, fields){
-    if (error) throw error;
-    try {
-    cart.add(results[0], productId);
-    req.session.cart = cart;
-    res.redirect('/');
-    } catch (err) {
-      res.json([{msg: "There was an error processing your request."}]);
-    }
-    });
-});
-
-router.get('/remove/:id', authenticationMiddleware(), function(req, res){
-  const productId = req.params.id;
-  const cart = new Cart(req.session.cart ? req.session.cart : {});
-  if (cart.totalQuantity === 0) {
-    res.redirect('/');
-    return;
-  }
-  try {
-  cart.removeItem(productId);
+router.get('/remove/:id', requireLogin, (req, res) => {
+  if (!orders.positiveId(req.params.id)) return apiError(res, 400, 'Invalid service ID.');
+  const cart = new Cart(req.session.cart);
+  if (!cart.totalQuantity) return res.redirect('/');
+  cart.removeItem(req.params.id);
   req.session.cart = cart;
   res.redirect('/cart');
-  } catch (err) {
-    res.json([{msg: "There was an error processing your request."}]);
-  }
 });
 
-const getServicesInOrders = function (order_id) {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`
-      SELECT services.id, services.service_name, servicesInOrders.qty, servicesInOrders.qty * services.price price
-        FROM services, servicesInOrders
-        WHERE services.id = servicesInOrders.service_id
-        AND order_id = ?;`, [order_id], function(error, results, fields){
-        if (error) reject(error);
-        else resolve(results);
-        });
-      });
-  };
+const listOrders = `
+  SELECT o.id, o.timePlaced, o.status, SUM(l.qty) AS serv_order, SUM(s.price*l.qty) AS orderPrice
+  FROM orders o JOIN servicesInOrders l ON o.id=l.order_id JOIN services s ON s.id=l.service_id`;
+const groupOrders = ' GROUP BY o.id, o.timePlaced, o.status ORDER BY o.id';
 
-const getCustomerEmail = function (user_id) {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`
-      SELECT email from users where id = ?;`, [user_id], function(error, results, fields){
-        if (error) reject(error);
-        else resolve(results[0]);
-        });
-      });
-  };
+router.post('/getOrders', requireApiLogin, api(async (req, res) => {
+  res.json(await db.query(listOrders + ' WHERE o.user_id=?' + groupOrders, [req.user.user_id]));
+}));
 
-const getOrderDetails = function (order_id) {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`
-      SELECT orders.id, orders.timePlaced, orders.status, sum( qty ) serv_order, sum(price*qty ) orderPrice, orders.firstName, orders.lastName, orders.address, orders.phone, orders.description
-        FROM orders, servicesInOrders, services serv
-        WHERE orders.id = servicesInOrders.order_id
-        and serv.id= servicesInOrders.service_id
-        and orders.id = ?
-        group by orders.id, orders.timePlaced, orders.status
-        order by orders.id;`, [order_id], function(error, results, fields){
-        if (error) reject(error);
-        else resolve(results[0]);
-        });
-      });
-  };
-
-router.post('/getOrderDetails', async (req, res) => {
-  try{
-  res.json(Object.assign(await getOrderDetails(req.body.orderID), await getCustomerEmail(req.user.user_id), {servicesInOrders: await getServicesInOrders(req.body.orderID)}));
-  } catch (err) {
-    res.json(DBErrorMsg);
-  }
-});
-
-const checkOrderStatus = function (orderID) {
-  return new Promise ((resolve, reject)=>{
-    const db = require('../db.js');
-    db.query(`
-    SELECT status from orders where id = ?;`, [orderID], function(error, results, fields){
-      if (error) reject(error);
-      else resolve(results[0].status);
-      });
-    });
-};
-
-const removeService = function (orderID, serviceID) {
-  return new Promise ((resolve, reject)=>{
-    const db = require('../db.js');
-    db.query(`
-    DELETE from servicesInOrders
-      WHERE order_id = ? and service_id = ?;`, [orderID, serviceID], function(error, results, fields){
-      if (error) reject(error);
-      else resolve(results[0]);
-      });
-    });
-};
-
-router.post('/removeService', async (req, res) => {
-  try{
-    const orderStatus = await checkOrderStatus(req.body.orderID);
-  if (orderStatus !== 'New') return res.json({result: "statusChanged", msg: orderStatus});
-  await removeService(req.body.orderID, req.body.serviceID);
-  res.json({result: "OK"});
-  } catch (err) {
-    res.json(DBErrorMsg);
-  }
-});
-
-const setOrderDescription = function (orderID, description) {
-  return new Promise ((resolve, reject)=>{
-    const db = require('../db.js');
-    db.query(`
-    UPDATE orders orders SET description=?
-      WHERE id=?;`, [description, orderID], function(error, results, fields){
-      if (error) reject(error);
-      else resolve(results[0]);
-      });
-    });
-};
-
-router.post('/setOrderDescription', async (req, res) => {
-  try{
-    const orderStatus = await checkOrderStatus(req.body.orderID);
-    if (orderStatus !== 'New') return res.json({result: "statusChanged", msg: orderStatus});
-    await setOrderDescription(req.body.orderID, req.body.description);
-    res.json({result: "OK"});
-  } catch (error) {
-    res.json(DBErrorMsg);
-  }
-});
-
-// Customer's profile
-const updateCredentials = function (userID, email, firstName, lastName, address, phone) {
-  return new Promise ((resolve, reject)=>{
-    const db = require('../db.js');
-    db.query(`
-
-    UPDATE users SET email=?, firstName=?, lastname=?, address=?, phone=?
-      WHERE id=?;`, [email, firstName, lastName, address, phone, userID], function(error, results, fields){
-      if (error) {
-        if (error.code === 'ER_DUP_ENTRY') reject([{result: "duplicatedEntry", msg: "An account with this email already exists."}]);
-        else reject([DBErrorMsg]);
-      }
-      else resolve({result: "OK"});
-      });
-    });
-};
-
-router.get('/profile', function(req, res, next) {
-  res.render('profile', { title: 'Profile', script: 'profileController.js', active: {profile: true } });
-});
-
-router.post('/updateCredentials', async function(req, res, next) {
-  try {
-    req.checkBody('email', 'The email you entered is invalid, please try again.').isEmail();
-    req.checkBody('email', 'Email address must be between 4-100 characters long, please try again.').len(4, 100);
-    req.checkBody('firstName', 'Given name field must be between 1-15 characters long.').len(0, 15);
-    req.checkBody('lastName', 'Family name field must be between 1-15 characters long.').len(0, 15);
-    req.checkBody('phone', 'The phone you entered is invalid, please try again.').matches(/^$|^(?:\+?(61))? ?(?:\((?=.*\)))?(0?[2-57-8])\)? ?(\d\d(?:[- ](?=\d{3})|(?!\d\d[- ]?\d[- ]))\d\d[- ]?\d[- ]?\d{3})$/, "i");
-    req.checkBody('address', 'Address field must be between 0-60 characters long.').len(0, 60);
-    
-    const errors = req.validationErrors();
-
-    if (errors) {
-        res.json(errors );
-
-    } else {
-      try {
-      const result = await updateCredentials(req.user.user_id, encodeHTML(req.body.email), encodeHTML(req.body.firstName), encodeHTML(req.body.lastName), req.body.address.replace(/textarea/ig,'text area'), encodeHTML(req.body.phone));
-      res.json(result);
-      } catch (error) {
-        res.json(error);
-      }
-    }
-  } catch (error) {
-    res.json(DBErrorMsg);
-  }
-});
-
-const getCredentials = function (user_id) {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`
-      SELECT username, email, firstName, lastName, address, phone
-        FROM users where id=?;`, [user_id], function(error, results, fields){
-        if (error) reject (error);
-        else resolve(results[0]);
-        });
-      });
-  };
-
-router.post('/getCredentials', async (req, res) => {
-  try{
-    res.json(await getCredentials(req.user.user_id));
-  } catch (error) {
-    res.json(DBErrorMsg);
-  }
-});
-
-
-const changePassword = function (user_id, password) {
-  return new Promise ((resolve, reject )=>{
-
-    const db = require('../db.js');
-
-    bcrypt.hash(password, saltRounds, function(err, hash) {
-      db.query(`
-      UPDATE users SET password=? where id=?;`, [hash, user_id], function(error, results, fields){
-        if (error) reject(error);
-        else resolve(results[0]);
-      });
-    });
+function orderRequest(handler, field = 'orderID') {
+  return api(async (req, res) => {
+    const id = req.body[field];
+    if (!orders.positiveId(id)) return apiError(res, 400, 'Invalid order ID.');
+    await handler(req, res, Number(id));
   });
-};
-
-router.post('/changePassword', async function(req, res, next) {
-  try {
-    req.checkBody('password', 'Password must be between 8-100 characters long.').len(8, 100);
-    req.checkBody("password", "Password must include one lowercase character, one uppercase character, a number, and a special character.").matches(/^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])(?!.* )(?=.*[^a-zA-Z0-9]).{0,}$/, "i");
-    req.checkBody('passwordMatch', 'Passwords do not match, please try again.').equals(req.body.password);
-    
-    const errors = req.validationErrors();
-
-    if (errors) {
-        res.json(JSON.stringify(errors));
-    } else {
-      await changePassword(req.user.user_id, req.body.password);
-      res.json({result: "OK"});
-    }
-  } catch (error) {
-      res.json(JSON.stringify([DBErrorMsg]));
-  }
-});
-
-const getAllOrders = function () {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`
-      SELECT orders.id, orders.timePlaced, orders.status, sum( qty ) serv_order, sum(price*qty ) orderPrice
-        FROM orders, servicesInOrders, 	services serv
-        WHERE orders.id = servicesInOrders.order_id
-        and serv.id=  servicesInOrders.service_id
-        group by orders.id, orders.timePlaced, orders.status
-        order by orders.id;`, function(error, results, fields){
-        if (error) reject (error);
-        else resolve(results);
-        });
-      });
-  };
-
-  function isAdmin() {  
-    return (req, res, next) => {
-        if (req.user.user_id === 30) return next();
-        res.redirect('/login')
-    }
-  }
-
-router.get('/adm_1', authenticationMiddleware(), isAdmin(), function(req, res){
-  res.render('adm_1', { title: 'Admin', script: 'admController.js' });
-});
-
-router.post('/getAllOrders', authenticationMiddleware(), isAdmin(), async (req, res) => {
-  try{
-  res.json(await getAllOrders());
-} catch (error) {
-    res.json(DBErrorMsg);
 }
-});
 
-const changeOrderStatus = function (orderID, status) {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`
-      UPDATE orders SET status=? where id=?;`, [status, orderID], function(error, results, fields){
-        if (error) reject (error);
-        else resolve(results);
-        });
-      });
-  };
+function sendEditResult(res, result) {
+  if (result.result === 'error') return apiError(res, result.status, result.msg);
+  res.status(result.result === 'statusChanged' ? 409 : 200).json(result);
+}
 
-  router.post('/changeOrderStatus', authenticationMiddleware(), isAdmin(), async function(req, res){
-  try{
-    const orderID = req.body.orderID;
-    await changeOrderStatus(orderID, req.body.status);
-    res.json({result: "OK"});
-    const customerInfo = await getCustomerInfo(orderID);
-    const message = {
-      from: 'sender@company.com', // Sender address
-      to: customerInfo.email,         // List of recipients
-      bcc: 'sender@company.com',
-      subject: `Status of order ${orderID} has been changed`, // Subject line
+router.post('/getOrderDetails', requireApiLogin, orderRequest(async (req, res, id) => {
+  const order = await orders.getDetails(id, req.user);
+  if (!order) return apiError(res, 404, 'Order not found.');
+  res.json(order);
+}));
 
-      html: `
-      <p>Dear ${customerInfo.firstName},</p>
-      <p>Status of your order ${orderID} has been changed to '${req.body.status}'.</p>
-      <p>With best regards,</p>
-      <p>Tramlaw team</p>
-      `
-    };
-    transport.sendMail(message, function(err, info) {
-      if (err) {
-        throw err;
-      }
-    });
-  } catch (error) {
-    res.json(DBErrorMsg);
+router.post('/cancelOrder', requireApiLogin, orderRequest(async (req, res, id) => {
+  const result = await orders.cancel(id, req.user);
+  if (result.result === 'OK') {
+    notifyCustomer(id, `Order ${id} has been cancelled`, `Your order ${id} has been cancelled.`);
+    return res.json('OK');
   }
+  sendEditResult(res, result);
+}, 'data'));
+
+router.post('/removeService', requireApiLogin, orderRequest(async (req, res, id) => {
+  if (!orders.positiveId(req.body.serviceID)) return apiError(res, 400, 'Invalid service ID.');
+  sendEditResult(res, await orders.removeService(id, req.user, Number(req.body.serviceID)));
+}));
+
+router.post('/setOrderDescription', requireApiLogin, orderRequest(async (req, res, id) => {
+  const description = req.body.description;
+  if (typeof description !== 'string' || description.length > 300) {
+    return apiError(res, 400, 'Enter an order description of up to 300 characters.');
+  }
+  sendEditResult(res, await orders.setDescription(id, req.user, description));
+}));
+
+router.get('/profile', requireLogin, (req, res) => {
+  res.render('profile', {title: 'Profile', script: 'profileController.js', active: {profile: true}});
 });
 
-const getCustomerInfo = function (orderID) {
-  return new Promise ((resolve, reject )=>{
-    const db = require('../db.js');
-      db.query(`
-      SELECT users.email, orders.firstName
-        FROM users, orders
-        WHERE users.id = orders.user_id
-        and orders.id = ?;`, [orderID], function(error, results, fields){
-        if (error) reject (error);
-        else resolve(results[0]);
-        });
-      });
-  };
+router.post('/updateCredentials', requireApiLogin, textForm, api(async (req, res) => {
+  req.checkBody('email', 'The email you entered is invalid, please try again.').isEmail();
+  req.checkBody('email', 'Email address must be between 4-100 characters long, please try again.').len(4, 100);
+  req.checkBody('firstName', 'Given name field must be between 1-15 characters long.').len(0, 15);
+  req.checkBody('lastName', 'Family name field must be between 1-15 characters long.').len(0, 15);
+  req.checkBody('phone', 'The phone you entered is invalid, please try again.').matches(/^$|^(?:\+?(61))? ?(?:\((?=.*\)))?(0?[2-57-8])\)? ?(\d\d(?:[- ](?=\d{3})|(?!\d\d[- ]?\d[- ]))\d\d[- ]?\d[- ]?\d{3})$/, "i");
+  req.checkBody('address', 'Address field must be between 0-60 characters long.').len(0, 60);
+
+  const errors = req.validationErrors();
+  if (errors) return res.status(400).json(errors);
+  const {email, firstName, lastName, address, phone} = req.body;
+  try {
+    await db.query('UPDATE users SET email=?, firstName=?, lastName=?, address=?, phone=? WHERE id=?',
+      [email, firstName, lastName, address, phone, req.user.user_id]);
+  } catch (error) {
+    if (error.code !== 'ER_DUP_ENTRY') throw error;
+    return res.status(409).json([{msg: 'An account with this email already exists.'}]);
+  }
+  res.json({result: 'OK'});
+}));
+
+router.post('/getCredentials', requireApiLogin, api(async (req, res) => {
+  const [user] = await db.query('SELECT username, email, firstName, lastName, address, phone FROM users WHERE id=?', [req.user.user_id]);
+  res.json(user);
+}));
+
+router.post('/changePassword', requireApiLogin, textForm, api(async (req, res) => {
+  req.checkBody('password', 'Password must be between 8-100 characters long.').len(8, 100);
+  req.checkBody("password", "Password must include one lowercase character, one uppercase character, a number, and a special character.").matches(/^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])(?!.* )(?=.*[^a-zA-Z0-9]).{0,}$/, "i");
+  req.checkBody('passwordMatch', 'Passwords do not match, please try again.').equals(req.body.password);
+
+  const errors = req.validationErrors();
+  if (errors) return res.status(400).json(errors.map(({msg}) => ({msg})));
+  const hash = await bcrypt.hash(req.body.password, saltRounds);
+  await db.query('UPDATE users SET password=? WHERE id=?', [hash, req.user.user_id]);
+  res.json({result: 'OK'});
+}));
+
+router.get('/adm_1', requireLogin, requireAdmin, (req, res) => {
+  res.render('adm_1', {title: 'Admin', script: 'admController.js'});
+});
+router.post('/getAllOrders', requireApiLogin, requireAdmin, api(async (req, res) => {
+  res.json(await db.query(listOrders + groupOrders));
+}));
+router.post('/changeOrderStatus', requireApiLogin, requireAdmin, orderRequest(async (req, res, id) => {
+  const status = req.body.status;
+  if (!['New', 'Accepted', 'Completed'].includes(status)) return apiError(res, 400, 'Invalid order status.');
+  const result = await db.query('UPDATE orders SET status=? WHERE id=?', [status, id]);
+  if (!result.affectedRows) return apiError(res, 404, 'Order not found.');
+  if (result.changedRows) {
+    notifyCustomer(id, `Status of order ${id} has been changed`, `Your order status has changed to '${status}'.`);
+  }
+  res.json({result: 'OK'});
+}));
 
 module.exports = router;

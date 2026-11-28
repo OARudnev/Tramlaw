@@ -1,3 +1,4 @@
+import { escapeText } from './escapeText.js';
 import View from './View.js';
 
 class orderDetailsView extends View {
@@ -21,7 +22,7 @@ class orderDetailsView extends View {
     return `
     <tr>
       <th scope="row">${this._id + 1}</th>
-      <td>${this._data.service_name}</td>
+      <td>${escapeText(this._data.service_name)}</td>
       <td>${this._data.qty}</td>
       <td>$${this._data.price}</td>
       <td><button type="button" id="${this._data.id}" class="btn btn-outline-primary${btnRemove ? "" : " disabled"} remv">Remove</button></td>
